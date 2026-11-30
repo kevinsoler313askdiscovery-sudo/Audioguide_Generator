@@ -36,6 +36,8 @@ except ImportError as e:
         "pip install deep-translator"
     ) from e
 
+from translator import translate_with_retry
+
 
 def _log(progress_cb, msg):
     print(msg)
@@ -67,7 +69,7 @@ def _translate_title(translator, raw_title: str, progress_cb) -> str:
     # El separador '·' tiende a confundir al traductor. '|' se preserva mejor.
     src = raw_title.replace("·", "|")
     try:
-        return translator.translate(src) or raw_title
+        return translate_with_retry(translator, src, progress_cb) or raw_title
     except Exception as e:
         _log(progress_cb, f"    [Aviso] No se pudo traducir título '{raw_title}': {e}")
         return raw_title
@@ -79,6 +81,7 @@ def generate_database(
     output_path: str,
     base_url_prefix: str = "BASE_URL + ",
     progress_cb=None,
+    motor=None,
 ) -> None:
     """
     Genera el archivo audioDatabase.js.
@@ -116,18 +119,25 @@ def generate_database(
 
         _log(progress_cb, f"\n[{idx}/{total}] Traduciendo títulos para {display} ({code})...")
 
-        try:
-            translator = GoogleTranslator(source="auto", target=code)
-        except Exception as e:
-            _log(progress_cb, f"  [Error] No se pudo crear traductor para {display}: {e}")
-            continue
+        crudos = [info.get("titulo_crudo", info.get("titulo", "")) for info in secciones.values()]
+        if code == "es":
+            traducidos = crudos
+        elif motor is not None:
+            # Todos juntos, con el comienzo del guion como contexto: de las formas
+            # probadas, la más estable (ver traductor_local.traducir_titulos)
+            contexto = " ".join(s.get("contenido", "") for s in secciones.values())
+            traducidos = motor.traducir_titulos([t.replace("·", "|") for t in crudos], code, contexto)
+        else:
+            try:
+                translator = GoogleTranslator(source="auto", target=code)
+            except Exception as e:
+                _log(progress_cb, f"  [Error] No se pudo crear traductor para {display}: {e}")
+                continue
+            traducidos = [_translate_title(translator, t, progress_cb) for t in crudos]
 
         items = []
-        for num, info in secciones.items():
-            raw_title = info.get("titulo_crudo", info.get("titulo", ""))
+        for (num, info), translated in zip(secciones.items(), traducidos):
             slug = info["titulo"]
-
-            translated = _translate_title(translator, raw_title, progress_cb)
 
             title_str = f"{num}. {translated}"
             filename = f"{num}.{slug}_{suffix}.mp3"

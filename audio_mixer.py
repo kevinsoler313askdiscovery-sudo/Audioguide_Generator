@@ -44,6 +44,8 @@ DEFAULT_FADE_SECONDS = 5
 DEFAULT_SAMPLE_RATE = 48000
 DEFAULT_BITRATE_KBPS = 320
 DEFAULT_LIMITER_THRESHOLD_DB = -0.5
+# Si la voz dura más que la música, esta se repite con este fundido cruzado
+MUSIC_LOOP_CROSSFADE_SECONDS = 3
 
 
 def _log(progress_cb, msg):
@@ -80,6 +82,20 @@ def _pad_or_truncate(samples, total_samples):
     elif cur > total_samples:
         return samples[:, :total_samples]
     return samples
+
+
+def _loop_to_length(samples, total_samples, crossfade_samples):
+    """Repite la pista en bucle (con fundido cruzado en cada unión) hasta
+    cubrir `total_samples`. Si ya es suficientemente larga, la devuelve igual."""
+    if samples.shape[1] >= total_samples:
+        return samples
+    xf = min(crossfade_samples, samples.shape[1] // 2)
+    fade_in = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+    out = samples.copy()
+    while out.shape[1] < total_samples:
+        overlap = out[:, -xf:] * fade_in[::-1] + samples[:, :xf] * fade_in
+        out = np.concatenate([out[:, :-xf], overlap, samples[:, xf:]], axis=1)
+    return out
 
 
 def _apply_fade_out(samples, fade_start_sample, fade_samples):
@@ -133,7 +149,9 @@ def _mix_one_section(voice_path, music_full, output_path,
     voice_padded = _pad_or_truncate(voice, total_samples)
 
     # 4. Música: copia, ajuste a total_samples, gain, fade-out
-    music = _pad_or_truncate(music_full, total_samples).copy()
+    music = _loop_to_length(music_full, total_samples,
+                            int(MUSIC_LOOP_CROSSFADE_SECONDS * sample_rate))
+    music = _pad_or_truncate(music, total_samples).copy()
     gain_factor = 10 ** (music_volume_db / 20.0)
     music = music * gain_factor
     music = _apply_fade_out(music, voice_samples, fade_samples)
@@ -160,6 +178,14 @@ def _cleanup_intermediates(folder, num, progress_cb):
                 _log(progress_cb, f"  [Aviso] No se pudo borrar {path}: {e}")
 
 
+def cargar_musica(music_path, sample_rate=DEFAULT_SAMPLE_RATE):
+    """Lee la música de fondo una vez (estéreo, al sample rate de salida) para
+    reutilizarla en varias llamadas a mix_with_music (parámetro music_data)."""
+    if not os.path.exists(music_path):
+        raise FileNotFoundError(f"No existe el archivo de música: {music_path}")
+    return _ensure_stereo(_read_audio(music_path, sample_rate))
+
+
 def mix_with_music(idiomas_seleccionados, secciones, music_path,
                    work_dir="audios_finales",
                    music_volume_db=DEFAULT_MUSIC_VOLUME_DB,
@@ -168,28 +194,28 @@ def mix_with_music(idiomas_seleccionados, secciones, music_path,
                    bitrate_kbps=DEFAULT_BITRATE_KBPS,
                    progress_cb=None,
                    skip_existing=True,
-                   cleanup_intermediates=True):
+                   cleanup_intermediates=True,
+                   music_data=None):
     """
     Mezcla los audios TTS con música de fondo (Pedalboard, sin FFmpeg externo).
+    `music_data` es la música ya cargada con cargar_musica() al mismo
+    sample_rate; si no se da, se lee de music_path.
     """
     if not idiomas_seleccionados:
         _log(progress_cb, "No hay idiomas seleccionados para mezclar.")
         return
 
-    if not os.path.exists(music_path):
-        raise FileNotFoundError(f"No existe el archivo de música: {music_path}")
-
-    _log(progress_cb, f"Música: {music_path}")
-    _log(progress_cb, f"Volumen música: {music_volume_db} dB · Fade: {fade_seconds}s")
-    _log(progress_cb, f"Sample rate: {sample_rate} Hz · MP3: {bitrate_kbps} kbps")
-    _log(progress_cb, f"Limpiar intermedios tras mezclar: {cleanup_intermediates}")
-
-    # ---- Cargar la música UNA sola vez (optimización clave) ----
-    _log(progress_cb, "Cargando música de fondo en memoria...")
-    music_full = _read_audio(music_path, sample_rate)
-    music_full = _ensure_stereo(music_full)
-    music_dur = music_full.shape[1] / sample_rate
-    _log(progress_cb, f"  Duración música: {music_dur:.1f}s · canales: {music_full.shape[0]}")
+    if music_data is None:
+        _log(progress_cb, f"Música: {music_path}")
+        _log(progress_cb, f"Volumen música: {music_volume_db} dB · Fade: {fade_seconds}s")
+        _log(progress_cb, f"Sample rate: {sample_rate} Hz · MP3: {bitrate_kbps} kbps")
+        _log(progress_cb, f"Limpiar intermedios tras mezclar: {cleanup_intermediates}")
+        _log(progress_cb, "Cargando música de fondo en memoria...")
+        music_full = cargar_musica(music_path, sample_rate)
+        music_dur = music_full.shape[1] / sample_rate
+        _log(progress_cb, f"  Duración música: {music_dur:.1f}s · canales: {music_full.shape[0]}")
+    else:
+        music_full = music_data
 
     os.makedirs(work_dir, exist_ok=True)
     total = len(idiomas_seleccionados)

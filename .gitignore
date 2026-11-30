@@ -38,3 +38,11 @@ __MACOSX/
 
 # --- Logs ---
 *.log
+
+# --- Empaquetado (build.ps1) ---
+build/
+dist/
+*.spec
+
+# --- Carpeta de trabajo de la versión web ---
+_workspace/

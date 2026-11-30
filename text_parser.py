@@ -2,8 +2,10 @@
 Parser de texto.txt: divide el guion en secciones numeradas y normaliza
 los títulos a slugs aptos para nombres de archivo.
 
-Ejemplo de entrada (línea de título):
+Ejemplo de entrada (línea de título), en cualquiera de estas formas:
     1 – INTRODUCCIÓN · BIENVENIDA
+    1. INTRODUCCIÓN · BIENVENIDA
+    1) INTRODUCCIÓN · BIENVENIDA
 
 Salida normalizada:
     numero  = '1'
@@ -16,10 +18,24 @@ import unicodedata
 
 
 # Patrón que reconoce un título de sección:
-#   - número al inicio
-#   - separador: guion corto '-' o guion largo '–' (puede haber espacios)
+#   - número al inicio (hasta 3 cifras: un año como «1434» no es una sección)
+#   - separador: guion '-', '–' o '—', o punto '.' o paréntesis ')'
 #   - resto de la línea = título crudo
-SECTION_RE = re.compile(r"^(\d+)\s*[–-]\s*(.+)$")
+SECTION_RE = re.compile(r"^(\d{1,3})\s*(?:[–—-]|[.)](?=\s))\s*(.+)$")
+
+
+def _es_titulo(linea: str):
+    """(numero, titulo) si la línea es un título de sección, o None.
+    Con punto o paréntesis («1. BIENVENIDA») el título debe ir en mayúsculas,
+    para no confundirlo con un párrafo que empiece con un número («3. Después…»)."""
+    m = SECTION_RE.match(linea)
+    if not m:
+        return None
+    numero, titulo = m.group(1), m.group(2).strip()
+    separador = linea[len(numero):].lstrip()[:1]
+    if separador in ".)" and any(c.islower() for c in titulo):
+        return None
+    return numero, titulo
 
 
 def normalize_title(raw_title: str) -> str:
@@ -75,16 +91,15 @@ def parse_text_file(path: str) -> dict:
     buffer_texto = []
 
     for linea in contenido.split("\n"):
-        match = SECTION_RE.match(linea.strip())
-        if match:
+        titulo = _es_titulo(linea.strip())
+        if titulo:
             # Cerramos la sección anterior antes de empezar la nueva
             if seccion_actual is not None:
                 secciones[seccion_actual]["contenido"] = (
                     "\n".join(buffer_texto).strip()
                 )
 
-            numero = match.group(1)
-            titulo_crudo = match.group(2).strip()
+            numero, titulo_crudo = titulo
             seccion_actual = numero
             buffer_texto = []
             secciones[numero] = {

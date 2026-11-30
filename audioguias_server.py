@@ -36,11 +36,7 @@ except ImportError:
     )
 
 from languages import as_dicts
-from text_parser import parse_text_file
-import translator as mod_translator
-import tts_generator as mod_tts
-import audio_mixer as mod_mixer
-import js_generator as mod_js
+import pipeline
 
 
 # =====================================================================
@@ -316,74 +312,14 @@ def _pipeline_worker(job_id, texto_path, music_path, idiomas_sel,
                      steps, config, work_dir):
     log = lambda m: _push_log(job_id, m)
     try:
-        log("=" * 60)
-        log(f"Idiomas: {len(idiomas_sel)}  ·  Carpeta: {work_dir}")
-        log(f"Pasos: {steps}")
-        log("=" * 60)
+        resultado = pipeline.ejecutar(texto_path, music_path, idiomas_sel, steps,
+                                      config, work_dir, log=log)
+        malos = {f: e for f, e in resultado["estados"].items() if e[0] != pipeline.LISTO}
+        if malos:
+            log("\nIdiomas con problemas:")
+            for folder, (estado, detalle) in malos.items():
+                log(f"  {folder}: {estado} {detalle}")
 
-        log("\nParseando texto.txt...")
-        secciones = parse_text_file(texto_path)
-        log(f"Secciones detectadas: {len(secciones)}")
-        for num, info in secciones.items():
-            log(f"  [{num}] {info['titulo']}")
-
-        skip = bool(config.get("skip_existing", True))
-        cleanup = not bool(config.get("keep_intermediates", False))
-
-        # 1. Traducción
-        if steps.get("translate"):
-            log("\n--- PASO 1: Traduccion ---")
-            mod_translator.translate_sections(
-                secciones=secciones,
-                idiomas_seleccionados=idiomas_sel,
-                work_dir=work_dir,
-                progress_cb=log,
-                skip_existing=skip,
-            )
-
-        # 2. TTS
-        if steps.get("tts"):
-            log("\n--- PASO 2: Generacion TTS ---")
-            tts_idiomas = [i for i in idiomas_sel if i["voice"]]
-            omitidos = [i["display_name"] for i in idiomas_sel if not i["voice"]]
-            if omitidos:
-                log(f"  Sin voz TTS, se omiten: {', '.join(omitidos)}")
-            mod_tts.generate_tts(
-                idiomas_seleccionados=tts_idiomas,
-                secciones=secciones,
-                work_dir=work_dir,
-                progress_cb=log,
-                skip_existing=skip,
-            )
-
-        # 3. Mezcla con música
-        if steps.get("mix"):
-            log("\n--- PASO 3: Mezcla con musica (Pedalboard) ---")
-            mod_mixer.mix_with_music(
-                idiomas_seleccionados=idiomas_sel,
-                secciones=secciones,
-                music_path=music_path,
-                work_dir=work_dir,
-                music_volume_db=float(config.get("music_volume_db", -9)),
-                fade_seconds=float(config.get("fade_seconds", 5)),
-                progress_cb=log,
-                skip_existing=skip,
-                cleanup_intermediates=cleanup,
-            )
-
-        # 4. audioDatabase.js
-        if steps.get("generate_js"):
-            log("\n--- PASO 4: Generacion audioDatabase.js ---")
-            js_path = os.path.join(work_dir, "audioDatabase.js")
-            mod_js.generate_database(
-                secciones=secciones,
-                idiomas_seleccionados=idiomas_sel,
-                output_path=js_path,
-                base_url_prefix=config.get("js_base_url_prefix", "BASE_URL + "),
-                progress_cb=log,
-            )
-
-        # 5. Empaquetar resultado y limpiar intermedios
         log("\n--- EMPAQUETANDO RESULTADO ---")
         zip_filename = f"audioguias_{job_id}.zip"
         zip_path = os.path.join(work_dir, zip_filename)
@@ -398,10 +334,6 @@ def _pipeline_worker(job_id, texto_path, music_path, idiomas_sel,
         jobs[job_id]["zip_path"] = zip_path
         jobs[job_id]["zip_filename"] = zip_filename
         jobs[job_id]["zip_size"] = zip_size
-
-        log("\n" + "=" * 60)
-        log("PROCESO COMPLETADO")
-        log("=" * 60)
         jobs[job_id]["status"] = "done"
     except Exception as e:
         jobs[job_id]["status"] = "error"

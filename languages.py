@@ -22,7 +22,7 @@ LANGUAGES = [
     # folder_name,        display_name,         lang_code,  voice,                       suffix
     ("english",           "English",            "en",       "en-US-AriaNeural",          "en"),
     ("arabic",            "العربية",            "ar",       "ar-SA-ZariyahNeural",       "ar"),
-    ("basque",            "Euskara",            "eu",       None,                        "eu"),
+    ("basque",            "Euskara",            "eu",       "es-ES-ElviraNeural",        "eu"),
     ("bengali",           "বাংলা",              "bn",       "bn-IN-TanishaaNeural",      "bn"),
     ("catalan",           "Català",             "ca",       "ca-ES-JoanaNeural",         "ca"),
     ("croatian",          "Hrvatski",           "hr",       "hr-HR-GabrijelaNeural",     "hr"),
