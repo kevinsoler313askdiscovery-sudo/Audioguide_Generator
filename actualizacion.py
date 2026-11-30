@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import urllib.error
@@ -59,17 +60,33 @@ def es_ejecutable():
     return bool(getattr(sys, "frozen", False))
 
 
-def _abrir(url, timeout):
+def _contexto_ssl():
+    """Certificados de certifi (van dentro del .exe, los usa también la voz);
+    los del sistema no siempre se cargan en un programa empaquetado."""
     try:
-        return urllib.request.urlopen(urllib.request.Request(url, headers=CABECERAS), timeout=timeout)
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+def _abrir(url, timeout):
+    if url.startswith("http://"):
+        contexto = None
+    else:
+        contexto = _contexto_ssl()
+    try:
+        return urllib.request.urlopen(urllib.request.Request(url, headers=CABECERAS), timeout=timeout,
+                                      context=contexto)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise ErrorActualizacion("Todavía no hay ninguna versión publicada en GitHub.")
         if e.code == 403:
             raise ErrorActualizacion("GitHub limitó las consultas. Prueba de nuevo en un rato.")
         raise ErrorActualizacion(f"GitHub respondió {e.code}.")
-    except (urllib.error.URLError, TimeoutError, OSError):
-        raise ErrorActualizacion("No hay conexión con GitHub. Revisa la conexión a internet.")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        motivo = getattr(e, "reason", e)
+        raise ErrorActualizacion(f"No se pudo conectar con GitHub ({motivo}). Revisa la conexión a internet.")
 
 
 def buscar():
