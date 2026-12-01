@@ -235,7 +235,7 @@ python -m venv .venv
 | `traductor_madlad.py` | MADLAD-400 con CTranslate2: descarga, traduce y reintenta |
 | `traductor_local.py` | Ollama: lo enciende y apaga, traduce, revisa y reintenta |
 | `tts_generator.py` | Voz con Edge TTS; reintenta si el audio sale incompleto |
-| `audio_mixer.py` | Mezcla con Pedalboard + numpy: volumen, fade-out, limitador, MP3 320 kbps |
+| `audio_mixer.py` | Mezcla con Pedalboard + numpy: volumen, fade-out, limitador, MP3 64 kbps mono 44,1 kHz |
 | `js_generator.py` | `audioDatabase.js` con los títulos traducidos |
 | `languages.py` | Los 42 idiomas: carpeta, nombre nativo, código y voz |
 | `actualizacion.py` | Versión y actualización desde GitHub Releases |

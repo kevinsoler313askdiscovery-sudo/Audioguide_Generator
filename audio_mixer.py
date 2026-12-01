@@ -11,7 +11,8 @@ música de fondo, aplicando:
     - Reducción de volumen de la música (configurable, default -9 dB)
     - Fade-out de la música al final (configurable, default 5 s)
     - Limitador final para evitar clipping (umbral -0.5 dB)
-    - Exportación a MP3 320 kbps / 48 kHz / estéreo
+    - Exportación a MP3 64 kbps / 44.1 kHz / mono (voz hablada: suena igual
+      y pesa 5 veces menos que 320 kbps estéreo)
 
 El archivo final se escribe en la MISMA carpeta:
     'work_dir/<folder_name>/<num>.<titulo>_<suffix>.mp3'
@@ -41,8 +42,9 @@ except ImportError as e:
 # Configuración por defecto
 DEFAULT_MUSIC_VOLUME_DB = -9
 DEFAULT_FADE_SECONDS = 5
-DEFAULT_SAMPLE_RATE = 48000
-DEFAULT_BITRATE_KBPS = 320
+DEFAULT_SAMPLE_RATE = 44100
+DEFAULT_BITRATE_KBPS = 64
+DEFAULT_CHANNELS = 1      # mono
 DEFAULT_LIMITER_THRESHOLD_DB = -0.5
 # Si la voz dura más que la música, esta se repite con este fundido cruzado
 MUSIC_LOOP_CROSSFADE_SECONDS = 3
@@ -66,8 +68,10 @@ def _read_audio(path, target_sr):
     return data.astype(np.float32)
 
 
-def _ensure_stereo(samples):
-    """Duplica una pista mono a estéreo si hace falta."""
+def _a_canales(samples, canales=DEFAULT_CHANNELS):
+    """Mono: promedio de los canales. Estéreo: duplica una pista mono."""
+    if canales == 1:
+        return samples.mean(axis=0, keepdims=True) if samples.shape[0] > 1 else samples
     if samples.shape[0] == 1:
         return np.vstack([samples, samples])
     return samples
@@ -138,7 +142,7 @@ def _mix_one_section(voice_path, music_full, output_path,
     """
     # 1. Leer voz (resampleando si hace falta)
     voice = _read_audio(voice_path, sample_rate)
-    voice = _ensure_stereo(voice)
+    voice = _a_canales(voice)
 
     # 2. Calcular duraciones
     voice_samples = voice.shape[1]
@@ -179,11 +183,11 @@ def _cleanup_intermediates(folder, num, progress_cb):
 
 
 def cargar_musica(music_path, sample_rate=DEFAULT_SAMPLE_RATE):
-    """Lee la música de fondo una vez (estéreo, al sample rate de salida) para
+    """Lee la música de fondo una vez (mono, al sample rate de salida) para
     reutilizarla en varias llamadas a mix_with_music (parámetro music_data)."""
     if not os.path.exists(music_path):
         raise FileNotFoundError(f"No existe el archivo de música: {music_path}")
-    return _ensure_stereo(_read_audio(music_path, sample_rate))
+    return _a_canales(_read_audio(music_path, sample_rate))
 
 
 def mix_with_music(idiomas_seleccionados, secciones, music_path,
