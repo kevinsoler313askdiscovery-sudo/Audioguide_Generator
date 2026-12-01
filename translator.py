@@ -48,13 +48,15 @@ def _final_filename(num: str, titulo: str, suffix: str) -> str:
     return f"{num}.{titulo}_{suffix}.mp3"
 
 
-def translate_with_retry(translator, text: str, progress_cb=None) -> str:
+def translate_with_retry(translator, text: str, progress_cb=None, insistir: bool = True) -> str:
     """
     Traduce `text` reintentando con espera creciente si Google responde
     'demasiadas peticiones' (429). Cualquier otro error se propaga.
     Si tras todos los reintentos sigue bloqueado, lanza la excepción.
+    Con insistir=False no espera: hay un traductor local de respaldo y no vale
+    la pena perder 4 minutos por sección esperando a Google.
     """
-    for wait in RETRY_WAITS_SECONDS:
+    for wait in (RETRY_WAITS_SECONDS if insistir else ()):
         try:
             result = translator.translate(text)
             time.sleep(PAUSE_BETWEEN_REQUESTS)
@@ -72,6 +74,7 @@ def translate_sections(
     progress_cb=None,
     skip_existing: bool = True,
     motor=None,
+    insistir: bool = True,
 ) -> dict:
     """
     Traduce todas las secciones a todos los idiomas seleccionados.
@@ -132,7 +135,7 @@ def translate_sections(
 
             _log(progress_cb, f"  Traduciendo sección {num}...")
             try:
-                texto_traducido = translate_with_retry(translator, texto, progress_cb)
+                texto_traducido = translate_with_retry(translator, texto, progress_cb, insistir)
             except Exception as e:
                 # Abortamos en vez de guardar el original: si no, el TTS
                 # leería el texto en español con la voz de otro idioma.

@@ -3,5 +3,7 @@ edge-tts>=7.3.1
 pedalboard>=0.9.0
 numpy>=1.24.0
 PySide6>=6.7
+ctranslate2>=4.6
+sentencepiece>=0.2
 # Solo para la versión web (audioguias_server.py); el .exe no la incluye
 flask>=3.0.0

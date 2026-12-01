@@ -21,6 +21,7 @@ Callbacks:
 import os
 import sys
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 
 from text_parser import parse_text_file
 import translator as mod_translator
@@ -53,9 +54,28 @@ OPCIONES_POR_DEFECTO = {
     "keep_intermediates": False,
     "js_base_url_prefix": "BASE_URL + ",
     "zip": False,
-    "traductor": "google",          # "google" (en línea) u "ollama" (local)
-    "modelo_ollama": "qwen3:8b",
+    "traductor": "madlad",          # "madlad" (local, MADLAD-400), "ollama" (local) o "google" (en línea)
+    "modelo_ollama": "gemma3:4b",
+    "modelo_respaldo": "qwen3:8b",  # rehace los trozos que el principal deja con palabras dudosas
+    "revision": True,               # segunda pasada: el modelo corrige su traducción
+    "idiomas_google": ["basque"],   # con Ollama, estos idiomas se traducen con Google
 }
+
+
+_motor_actual = None
+
+
+def _motor_actual_limpiar():
+    global _motor_actual
+    _motor_actual = None
+
+
+def interrumpir():
+    """Para «Detener»: apaga ya el traductor local (si no, habría que esperar a
+    que Ollama responda la petición en curso, que puede tardar minutos)."""
+    motor = _motor_actual
+    if motor is not None:
+        motor.interrumpir()
 
 
 class Cancelado(BaseException):
@@ -141,8 +161,20 @@ def ejecutar(texto_path, music_path, idiomas, pasos, opciones, work_dir,
         if op["traductor"] == "ollama" and (pasos.get("translate") or pasos.get("generate_js")):
             import traductor_local
             _log("")
-            motor = traductor_local.Ollama(op["modelo_ollama"], log=log)
+            global _motor_actual
+            motor = traductor_local.Ollama(op["modelo_ollama"], log=log, respaldo=op["modelo_respaldo"],
+                                           revisar=bool(op["revision"]))
+            _motor_actual = motor
             motor.encender()
+        elif op["traductor"] == "madlad" and (pasos.get("translate") or pasos.get("generate_js")):
+            import traductor_madlad
+            _log("")
+            motor = traductor_madlad.Madlad(log=log)
+            _motor_actual = motor
+            motor.encender()
+        # MADLAD traduce bien el euskera: la lista de idiomas con Google es solo para Ollama
+        usar_google = (set(op["idiomas_google"] or [])
+                       if motor is not None and op["traductor"] == "ollama" else set())
 
         musica = None
         if pasos.get("mix"):
@@ -152,56 +184,97 @@ def ejecutar(texto_path, music_path, idiomas, pasos, opciones, work_dir,
             _log(f"  {os.path.basename(music_path)} · {dur:.1f} s · "
                  f"volumen {op['music_volume_db']} dB · fade {op['fade_seconds']} s")
 
+        def traducir(idioma):
+            """Traduce un idioma. Corre en un hilo aparte: mientras un idioma genera
+            la voz (Edge, en internet), Ollama ya traduce el siguiente."""
+            folder = idioma["folder_name"]
+            con_google = motor is None or folder in usar_google
+
+            def con(m):
+                # Con Ollama de respaldo, Google tiene un solo intento (sin esperas)
+                return mod_translator.translate_sections(
+                    secciones=secciones, idiomas_seleccionados=[idioma], work_dir=work_dir,
+                    progress_cb=_log, skip_existing=skip, motor=m,
+                    insistir=motor is None).get(folder, {})
+            if not con_google:
+                return con(motor)
+            if motor is not None:
+                _log(f"  {idioma['display_name']}: se traduce con Google (Configuración › Traducción)")
+            try:
+                return con(None)
+            except Exception as e:
+                if motor is None:
+                    raise
+                _log(f"  [Aviso] Google falló con {idioma['display_name']} ({e}); se traduce con {motor.modelo}")
+                return con(motor)
+
+        def necesita_trabajo(idioma):
+            return bool(pasos_idioma) and not (
+                not idioma["voice"] and ("tts" in pasos_idioma or "mix" in pasos_idioma))
+
+        traduce = bool(pasos.get("translate"))
+        ejecutor = ThreadPoolExecutor(1) if traduce else None
+        futuros = {}
+
+        def lanzar(k):
+            if traduce and k < len(idiomas) and k not in futuros and necesita_trabajo(idiomas[k]):
+                _estado(idiomas[k], TRADUCIENDO)
+                futuros[k] = ejecutor.submit(traducir, idiomas[k])
+
         hechos = 0
         total(hechos, len(idiomas))
-        for n, idioma in enumerate(idiomas, start=1):
-            nombre = idioma["display_name"]
-            try:
-                if not pasos_idioma:
-                    _estado(idioma, LISTO)
-                elif not idioma["voice"] and ("tts" in pasos_idioma or "mix" in pasos_idioma):
-                    _log(f"\n[{n}/{len(idiomas)}] {nombre}: no tiene voz TTS, se omite.")
-                    _estado(idioma, SIN_VOZ)
-                else:
-                    _log(f"\n######## [{n}/{len(idiomas)}] {nombre} ########")
-                    avisos = {}
-                    if pasos.get("translate"):
-                        _estado(idioma, TRADUCIENDO)
-                        avisos = mod_translator.translate_sections(
-                            secciones=secciones, idiomas_seleccionados=[idioma],
-                            work_dir=work_dir, progress_cb=_log, skip_existing=skip,
-                            motor=motor).get(idioma["folder_name"], {})
-                    if pasos.get("tts"):
-                        _estado(idioma, VOZ)
-                        mod_tts.generate_tts(
-                            idiomas_seleccionados=[idioma], secciones=secciones,
-                            work_dir=work_dir, progress_cb=_log, skip_existing=skip)
-                    if pasos.get("mix"):
-                        _estado(idioma, MEZCLA)
-                        mod_mixer.mix_with_music(
-                            idiomas_seleccionados=[idioma], secciones=secciones,
-                            music_path=music_path, work_dir=work_dir,
-                            music_volume_db=float(op["music_volume_db"]),
-                            fade_seconds=float(op["fade_seconds"]),
-                            progress_cb=_log, skip_existing=skip,
-                            cleanup_intermediates=cleanup, music_data=musica)
-                    faltan = faltantes(idioma, secciones, work_dir, ultimo)
-                    if faltan:
-                        detalle = "Faltan las secciones " + ", ".join(faltan)
-                        _log(f"  [Error] {nombre}: {detalle}")
-                        _estado(idioma, INCOMPLETO, detalle)
-                    elif avisos:
-                        detalle = "; ".join(f"sección {n}: {', '.join(p[:4])}" for n, p in avisos.items())
-                        _estado(idioma, REVISAR, "Palabras dudosas · " + detalle)
-                    else:
+        try:
+            for n, idioma in enumerate(idiomas, start=1):
+                nombre = idioma["display_name"]
+                k = n - 1
+                try:
+                    if not pasos_idioma:
                         _estado(idioma, LISTO)
-            except Cancelado:
-                raise
-            except Exception as e:
-                log(f"  [Error] {nombre}: {e}")
-                _estado(idioma, ERROR, str(e))
-            hechos += 1
-            total(hechos, len(idiomas))
+                    elif not necesita_trabajo(idioma):
+                        _log(f"\n[{n}/{len(idiomas)}] {nombre}: no tiene voz TTS, se omite.")
+                        _estado(idioma, SIN_VOZ)
+                    else:
+                        avisos = {}
+                        if traduce:
+                            lanzar(k)
+                            avisos = futuros.pop(k).result()
+                        lanzar(k + 1)
+                        _log(f"\n######## [{n}/{len(idiomas)}] {nombre} ########")
+                        if pasos.get("tts"):
+                            _estado(idioma, VOZ)
+                            mod_tts.generate_tts(
+                                idiomas_seleccionados=[idioma], secciones=secciones,
+                                work_dir=work_dir, progress_cb=_log, skip_existing=skip)
+                        if pasos.get("mix"):
+                            _estado(idioma, MEZCLA)
+                            mod_mixer.mix_with_music(
+                                idiomas_seleccionados=[idioma], secciones=secciones,
+                                music_path=music_path, work_dir=work_dir,
+                                music_volume_db=float(op["music_volume_db"]),
+                                fade_seconds=float(op["fade_seconds"]),
+                                progress_cb=_log, skip_existing=skip,
+                                cleanup_intermediates=cleanup, music_data=musica)
+                        faltan = faltantes(idioma, secciones, work_dir, ultimo)
+                        if faltan:
+                            detalle = "Faltan las secciones " + ", ".join(faltan)
+                            _log(f"  [Error] {nombre}: {detalle}")
+                            _estado(idioma, INCOMPLETO, detalle)
+                        elif avisos:
+                            detalle = "; ".join(f"sección {n}: {', '.join(p[:4])}" for n, p in avisos.items())
+                            _estado(idioma, REVISAR, "Palabras dudosas · " + detalle)
+                        else:
+                            _estado(idioma, LISTO)
+                except Cancelado:
+                    raise
+                except Exception as e:
+                    log(f"  [Error] {nombre}: {e}")
+                    _estado(idioma, ERROR, str(e))
+                    lanzar(k + 1)
+                hechos += 1
+                total(hechos, len(idiomas))
+        finally:
+            if ejecutor is not None:
+                ejecutor.shutdown(wait=False, cancel_futures=True)
 
         if pasos.get("generate_js"):
             validos = [i for i in idiomas if estados[i["folder_name"]][0] in TERMINADOS]
@@ -214,7 +287,7 @@ def ejecutar(texto_path, music_path, idiomas, pasos, opciones, work_dir,
                 mod_js.generate_database(
                     secciones=secciones, idiomas_seleccionados=validos,
                     output_path=js_path, base_url_prefix=op["js_base_url_prefix"],
-                    progress_cb=_log, motor=motor)
+                    progress_cb=_log, motor=motor, usar_google=usar_google)
                 resultado["js"] = js_path
 
         hay_listos = any(e in TERMINADOS for e, _ in estados.values())
@@ -234,6 +307,7 @@ def ejecutar(texto_path, music_path, idiomas, pasos, opciones, work_dir,
         resultado["cancelado"] = True
         log("\nProceso detenido por el usuario.")
     finally:
+        _motor_actual_limpiar()
         if motor is not None:
             motor.apagar()
     return resultado

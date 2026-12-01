@@ -25,7 +25,16 @@ PITCH = "+0Hz"   # Tono
 
 # Verificación de audio completo
 TTS_ATTEMPTS = 3       # Intentos por sección
+TTS_PARALELO = 4       # Secciones que se generan a la vez
 MIN_COVERAGE = 0.95    # Fracción mínima del texto que debe haberse leído
+# Si ningún intento llega a MIN_COVERAGE, se acepta el mejor si pasa de esto: en
+# urdu Edge marca leído el 94-95 % de un texto que sí lee entero (no cuenta
+# algunos signos), y la sección quedaba sin audio
+MIN_COVERAGE_ACEPTABLE = 0.90
+# Tiempo máximo por intento: a veces la conexión con Edge queda abierta sin
+# mandar nada y, sin tope, el programa esperaba para siempre (pasó 2 horas)
+TTS_TIEMPO_BASE = 90   # s
+TTS_TIEMPO_POR_CARACTER = 0.05
 
 
 def _log(progress_cb, msg):
@@ -97,6 +106,8 @@ async def _generate_with_voice(text: str, voice: str, output_path: str, progress
     """
     expected = _alnum_count(text)
     coverage = 0.0
+    intento = output_path + ".intento"
+    mejor, mejor_cobertura = output_path + ".mejor", 0.0
     TTS_ATTEMPTS = attempts
     for attempt in range(1, TTS_ATTEMPTS + 1):
         if attempt > 1:
@@ -105,25 +116,49 @@ async def _generate_with_voice(text: str, voice: str, output_path: str, progress
             text, voice, rate=RATE, volume=VOLUME, pitch=PITCH,
             boundary="SentenceBoundary",
         )
-        spoken = 0
-        try:
-            with open(output_path, "wb") as f:
+        leido = [0]
+
+        async def escribir():
+            with open(intento, "wb") as f:
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
                         f.write(chunk["data"])
                     else:
-                        spoken += _alnum_count(chunk.get("text", ""))
+                        leido[0] += _alnum_count(chunk.get("text", ""))
+
+        limite = TTS_TIEMPO_BASE + TTS_TIEMPO_POR_CARACTER * len(text)
+        try:
+            await asyncio.wait_for(escribir(), limite)
+        except asyncio.TimeoutError:
+            last_error = f"Edge no respondió en {limite:.0f} s"
+            _log(progress_cb, f"    [Aviso] {last_error} · reintento {attempt}/{TTS_ATTEMPTS}...")
+            continue
         except Exception as e:
             # Fallos pasajeros del servicio (p. ej. "No audio was received")
             last_error = str(e)
             _log(progress_cb, f"    [Aviso] {e} · reintento {attempt}/{TTS_ATTEMPTS}...")
             continue
+        spoken = leido[0]
         coverage = spoken / expected if expected else 1.0
         if coverage >= MIN_COVERAGE:
+            os.replace(intento, output_path)
+            if os.path.exists(mejor):
+                os.remove(mejor)
             return
+        if coverage > mejor_cobertura:
+            mejor_cobertura = coverage
+            os.replace(intento, mejor)
         last_error = f"audio incompleto ({coverage:.0%} del texto)"
         _log(progress_cb, f"    [Aviso] Audio incompleto ({coverage:.0%} del texto), "
                           f"reintento {attempt}/{TTS_ATTEMPTS}...")
+    if os.path.exists(intento):
+        os.remove(intento)
+    if mejor_cobertura >= MIN_COVERAGE_ACEPTABLE:
+        os.replace(mejor, output_path)
+        _log(progress_cb, f"    [Aviso] Se usa el mejor intento ({mejor_cobertura:.0%} del texto según Edge)")
+        return
+    if os.path.exists(mejor):
+        os.remove(mejor)
     if os.path.exists(output_path):
         os.remove(output_path)
     raise RuntimeError(f"Edge TTS falló tras {TTS_ATTEMPTS} intentos: {last_error}")
@@ -161,6 +196,7 @@ async def _process_language(idioma: dict, secciones: dict, work_dir: str,
         )
         items = [(os.path.splitext(f)[0], None) for f in txt_files]
 
+    pendientes = []
     for num, info in items:
         file_path = os.path.join(folder_path, f"{num}.txt")
         output_path = os.path.join(folder_path, f"{num}.mp3")
@@ -189,11 +225,21 @@ async def _process_language(idioma: dict, secciones: dict, work_dir: str,
             _log(progress_cb, f"  {num}.txt: vacío, se omite")
             continue
 
-        _log(progress_cb, f"  Generando {num}.mp3...")
-        try:
-            await _generate_audio(text, voice, output_path, progress_cb)
-        except Exception as e:
-            _log(progress_cb, f"  [Error] {num}.txt: {e}")
+        pendientes.append((num, text, output_path))
+
+    # Varias secciones a la vez: Edge tarda lo mismo por petición y, una por una,
+    # un guion de 17 secciones largas tomaba ~12 minutos por idioma
+    limite = asyncio.Semaphore(TTS_PARALELO)
+
+    async def una(num, text, output_path):
+        async with limite:
+            _log(progress_cb, f"  Generando {num}.mp3...")
+            try:
+                await _generate_audio(text, voice, output_path, progress_cb)
+            except Exception as e:
+                _log(progress_cb, f"  [Error] {num}.txt: {e}")
+
+    await asyncio.gather(*(una(*p) for p in pendientes))
 
 
 async def _run(idiomas_seleccionados, secciones, work_dir, progress_cb, skip_existing):

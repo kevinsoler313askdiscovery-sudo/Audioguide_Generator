@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
     QPushButton, QScrollArea, QSizePolicy, QSlider, QStackedWidget, QTableWidget,
-    QTableWidgetItem, QTabBar, QVBoxLayout, QWidget,
+    QTableWidgetItem, QTabBar, QVBoxLayout, QWidget, QDialog, QDialogButtonBox,
 )
 
 import actualizacion
@@ -590,20 +590,45 @@ class Ventana(QMainWindow):
         caja.addWidget(marco)
 
         marco, c = tarjeta("Traducción", "Con qué se traduce",
-                           "Ollama traduce en este equipo con un modelo de IA, gratis y sin límites; usa la tarjeta "
+                           "MADLAD-400 es un traductor de Google de código abierto que corre dentro del programa: "
+                           "gratis, sin límites y sin instalar nada (la primera vez baja unos 3 GB). "
+                           "Ollama traduce en este equipo con modelos de IA, gratis y sin límites; usa la tarjeta "
                            "gráfica solo mientras traduce: el programa lo enciende al empezar y lo apaga al terminar. "
-                           "Google es gratis y en línea, pero bloquea si se le piden muchas traducciones.")
+                           "El modelo principal traduce; el de respaldo rehace los trozos donde el principal deja "
+                           "palabras de otro idioma. Google es gratis y en línea, pero bloquea si se le piden muchas "
+                           "traducciones.")
         self.combo_traductor = QComboBox()
+        self.combo_traductor.addItem("MADLAD-400, en este equipo", "madlad")
         self.combo_traductor.addItem("Ollama, en este equipo", "ollama")
         self.combo_traductor.addItem("Google, en línea", "google")
         self.combo_traductor.setFixedWidth(220)
         self.combo_traductor.currentIndexChanged.connect(self._traductor_cambiado)
         self.campo_modelo = QLineEdit()
         self.campo_modelo.setFixedWidth(160)
-        self.campo_modelo.setToolTip("Nombre del modelo en Ollama, por ejemplo qwen3:8b o gemma3:12b")
+        self.campo_modelo.setToolTip("Nombre del modelo en Ollama, por ejemplo gemma3:4b o qwen3:8b")
         self.campo_modelo.editingFinished.connect(self._modelo_cambiado)
         self.etiqueta_modelo = QLabel("Modelo")
-        c.addLayout(fila(self.combo_traductor, 16, self.etiqueta_modelo, self.campo_modelo, None))
+        self.campo_respaldo = QLineEdit()
+        self.campo_respaldo.setFixedWidth(160)
+        self.campo_respaldo.setToolTip("Rehace los trozos con palabras dudosas. Vacío: sin respaldo")
+        self.campo_respaldo.editingFinished.connect(self._modelo_cambiado)
+        self.etiqueta_respaldo = QLabel("Respaldo")
+        c.addLayout(fila(self.combo_traductor, 16, self.etiqueta_modelo, self.campo_modelo, 16,
+                         self.etiqueta_respaldo, self.campo_respaldo, None))
+        self.casilla_revision = QCheckBox("Segunda pasada de revisión (más calidad, casi el doble de tiempo)")
+        self.casilla_revision.toggled.connect(lambda v: self.ajustes.setValue("revision", v))
+        self.boton_google = QPushButton("Elegir…")
+        self.boton_google.clicked.connect(self.elegir_idiomas_google)
+        self.info_google = QLabel(objectName="sub")
+        self.info_google.setWordWrap(True)
+        self.fila_google = QWidget()
+        fg = QHBoxLayout(self.fila_google)
+        fg.setContentsMargins(0, 0, 0, 0)
+        fg.addWidget(QLabel("Con Google"))
+        fg.addWidget(self.boton_google)
+        fg.addWidget(self.info_google, 1)
+        c.addWidget(self.casilla_revision)
+        c.addWidget(self.fila_google)
 
         self.panel_ollama = QWidget()
         po = QVBoxLayout(self.panel_ollama)
@@ -632,6 +657,9 @@ class Ventana(QMainWindow):
         self.info_ollama.setTextInteractionFlags(Qt.TextSelectableByMouse)
         po.addWidget(self.info_ollama)
         c.addWidget(self.panel_ollama)
+        self.info_madlad = QLabel(objectName="sub")
+        self.info_madlad.setWordWrap(True)
+        c.addWidget(self.info_madlad)
         caja.addWidget(marco)
 
         marco, c = tarjeta("audioDatabase.js", "Prefijo de las URL",
@@ -694,8 +722,21 @@ class Ventana(QMainWindow):
         self.campo_prefijo.setText(a.value("js_prefijo", pipeline.OPCIONES_POR_DEFECTO["js_base_url_prefix"]))
         self._actualizar_ejemplo_prefijo()
         self.buscar_al_abrir.setChecked(a.value("buscar_al_abrir", True, type=bool))
+        if not a.value("modelos_v303", False, type=bool):
+            # Hasta la 3.0.2 el predeterminado era qwen3:8b solo; pasa a gemma3:4b + respaldo
+            if a.value("modelo_ollama", "") in ("", "qwen3:8b"):
+                a.setValue("modelo_ollama", traductor_local.MODELO_POR_DEFECTO)
+                a.setValue("modelo_respaldo", traductor_local.RESPALDO_POR_DEFECTO)
+            a.setValue("modelos_v303", True)
         self.campo_modelo.setText(a.value("modelo_ollama", traductor_local.MODELO_POR_DEFECTO))
-        i = self.combo_traductor.findData(a.value("traductor", "ollama"))
+        self.campo_respaldo.setText(a.value("modelo_respaldo", traductor_local.RESPALDO_POR_DEFECTO))
+        self.casilla_revision.setChecked(a.value("revision", True, type=bool))
+        self._mostrar_idiomas_google()
+        if not a.value("traductor_v310", False, type=bool):
+            # Desde la 3.1.0 se traduce con MADLAD-400 por defecto
+            a.setValue("traductor", "madlad")
+            a.setValue("traductor_v310", True)
+        i = self.combo_traductor.findData(a.value("traductor", "madlad"))
         self.combo_traductor.setCurrentIndex(max(i, 0))
         self._traductor_cambiado()
         for clave, cb in self.casillas_paso.items():
@@ -892,7 +933,10 @@ class Ventana(QMainWindow):
             "js_base_url_prefix": self.campo_prefijo.text(),
             "zip": self.hacer_zip.isChecked(),
             "traductor": self.combo_traductor.currentData(),
-            "modelo_ollama": self.campo_modelo.text().strip() or traductor_local.MODELO_POR_DEFECTO,
+            "modelo_ollama": self._modelos()[0],
+            "modelo_respaldo": self.campo_respaldo.text().strip(),
+            "revision": self.casilla_revision.isChecked(),
+            "idiomas_google": self._idiomas_google(),
         }
 
         self.tabla.setRowCount(0)
@@ -943,7 +987,8 @@ class Ventana(QMainWindow):
         self.cancelar.set()
         self.boton_detener.setEnabled(False)
         self.boton_detener.setText("Deteniendo…")
-        self.estado_general.setText("Deteniendo: termina en cuanto acabe la petición en curso…")
+        self.estado_general.setText("Deteniendo…")
+        threading.Thread(target=pipeline.interrumpir, daemon=True).start()
 
     def _avance_idioma(self, folder, estado, detalle):
         if folder not in self.filas_idioma:
@@ -1085,16 +1130,67 @@ class Ventana(QMainWindow):
     def _traductor_cambiado(self, *_):
         es_ollama = self.combo_traductor.currentData() == "ollama"
         self.ajustes.setValue("traductor", self.combo_traductor.currentData())
-        for w in (self.etiqueta_modelo, self.campo_modelo, self.panel_ollama):
+        for w in (self.etiqueta_modelo, self.campo_modelo, self.etiqueta_respaldo, self.campo_respaldo,
+                  self.casilla_revision, self.fila_google, self.panel_ollama):
             w.setVisible(es_ollama)
+        es_madlad = self.combo_traductor.currentData() == "madlad"
+        self.info_madlad.setVisible(es_madlad)
+        if es_madlad:
+            import traductor_madlad
+            self.info_madlad.setText(
+                "Modelo descargado en " + str(traductor_madlad.CARPETA) if traductor_madlad.instalado()
+                else "El modelo (unos 3 GB) se descarga al generar por primera vez. Con tarjeta NVIDIA "
+                     "traduce un idioma en menos de un minuto; sin ella, en el procesador, mucho más lento.")
+
+    def _modelos(self):
+        principal = self.campo_modelo.text().strip() or traductor_local.MODELO_POR_DEFECTO
+        respaldo = self.campo_respaldo.text().strip()
+        return [principal] + ([respaldo] if respaldo and respaldo != principal else [])
 
     def _modelo_cambiado(self):
         modelo = self.campo_modelo.text().strip() or traductor_local.MODELO_POR_DEFECTO
         self.campo_modelo.setText(modelo)
-        if modelo != self.ajustes.value("modelo_ollama", traductor_local.MODELO_POR_DEFECTO):
-            self.ajustes.setValue("modelo_ollama", modelo)
-            tipo_pill(self.pill_modelo, "Modelo: sin comprobar", "gris")
+        respaldo = self.campo_respaldo.text().strip()
+        cambio = (modelo != self.ajustes.value("modelo_ollama", traductor_local.MODELO_POR_DEFECTO)
+                  or respaldo != self.ajustes.value("modelo_respaldo", traductor_local.RESPALDO_POR_DEFECTO))
+        self.ajustes.setValue("modelo_ollama", modelo)
+        self.ajustes.setValue("modelo_respaldo", respaldo)
+        if cambio:
+            tipo_pill(self.pill_modelo, "Modelos: sin comprobar", "gris")
             self.boton_descargar_modelo.hide()
+
+    def _idiomas_google(self):
+        guardado = self.ajustes.value("idiomas_google", "basque")
+        return [f for f in str(guardado or "").split(",") if f]
+
+    def _mostrar_idiomas_google(self):
+        nombres = [i["display_name"] for i in IDIOMAS if i["folder_name"] in self._idiomas_google()]
+        self.info_google.setText(", ".join(nombres) if nombres else "Ninguno: todo con Ollama")
+
+    def elegir_idiomas_google(self):
+        dialogo = QDialog(self)
+        dialogo.setWindowTitle("Idiomas que se traducen con Google")
+        caja = QVBoxLayout(dialogo)
+        nota = QLabel("Para los idiomas que los modelos locales traducen mal (p. ej. euskera). "
+                      "Si Google bloquea, se traducen con Ollama.")
+        nota.setWordWrap(True)
+        caja.addWidget(nota)
+        rejilla = QGridLayout()
+        marcados = set(self._idiomas_google())
+        casillas = {}
+        for k, idioma in enumerate(IDIOMAS):
+            cb = QCheckBox(idioma["display_name"])
+            cb.setChecked(idioma["folder_name"] in marcados)
+            casillas[idioma["folder_name"]] = cb
+            rejilla.addWidget(cb, k // 4, k % 4)
+        caja.addLayout(rejilla)
+        botones = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        botones.accepted.connect(dialogo.accept)
+        botones.rejected.connect(dialogo.reject)
+        caja.addWidget(botones)
+        if dialogo.exec() == QDialog.Accepted:
+            self.ajustes.setValue("idiomas_google", ",".join(f for f, cb in casillas.items() if cb.isChecked()))
+            self._mostrar_idiomas_google()
 
     def comprobar_ollama(self):
         if self.corriendo:
@@ -1107,7 +1203,7 @@ class Ventana(QMainWindow):
         s.fin.connect(self._estado_ollama)
         s.fallo.connect(self._error_ollama)
         self._senales_ollama = s
-        en_segundo_plano(traductor_local.estado, s, self.campo_modelo.text())
+        en_segundo_plano(traductor_local.estado, s, self._modelos())
 
     def _estado_ollama(self, info):
         self.boton_comprobar.setEnabled(True)
@@ -1118,12 +1214,13 @@ class Ventana(QMainWindow):
                                      "Después vuelve a comprobar.")
             return
         tipo_pill(self.pill_ollama, f"Ollama {info['version'] or ''}".strip(), "ok")
-        if info["modelo_descargado"]:
-            tipo_pill(self.pill_modelo, f"{info['modelo']} descargado", "ok")
+        faltan = info["faltan"]
+        if not faltan:
+            tipo_pill(self.pill_modelo, " y ".join(info["modelos"]) + " descargados", "ok")
             self.boton_descargar_modelo.hide()
         else:
-            tipo_pill(self.pill_modelo, f"Falta {info['modelo']}", "warn")
-            self.boton_descargar_modelo.setText(f"Descargar {info['modelo']}")
+            tipo_pill(self.pill_modelo, "Falta " + " y ".join(faltan), "warn")
+            self.boton_descargar_modelo.setText("Descargar " + " y ".join(faltan))
             self.boton_descargar_modelo.show()
         avisos = []
         self.boton_inicio.setVisible(info["inicio_automatico"])
@@ -1146,7 +1243,8 @@ class Ventana(QMainWindow):
         self.info_ollama.setText(mensaje)
 
     def descargar_modelo(self):
-        modelo = self.campo_modelo.text().strip()
+        modelos = self._modelos()
+        modelo = " y ".join(modelos)
         self.boton_descargar_modelo.setEnabled(False)
         self.boton_comprobar.setEnabled(False)
         self.barra_modelo.setRange(0, 0)
@@ -1160,10 +1258,13 @@ class Ventana(QMainWindow):
         self._senales_modelo = s
 
         def descargar():
-            o = traductor_local.Ollama(modelo, log=lambda m: None)
+            o = traductor_local.Ollama(modelos[0], log=lambda m: None)
             o.encender(requerir_modelo=False)
             try:
-                o.descargar_modelo(lambda estado, hecho, total: s.progreso.emit(hecho, total))
+                for m in modelos:
+                    if not traductor_local.tiene_modelo(m):
+                        o.modelo = m
+                        o.descargar_modelo(lambda estado, hecho, total: s.progreso.emit(hecho, total))
             finally:
                 o.apagar()
         en_segundo_plano(descargar, s)

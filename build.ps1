@@ -11,6 +11,7 @@ Set-Location $PSScriptRoot
     --icon recursos\icono.ico `
     --add-data "VERSION;." `
     --add-data "recursos;recursos" `
+    --collect-binaries ctranslate2 `
     --exclude-module flask `
     --exclude-module tkinter `
     audioguias_app.py

@@ -82,6 +82,7 @@ def generate_database(
     base_url_prefix: str = "BASE_URL + ",
     progress_cb=None,
     motor=None,
+    usar_google=(),
 ) -> None:
     """
     Genera el archivo audioDatabase.js.
@@ -120,12 +121,24 @@ def generate_database(
         _log(progress_cb, f"\n[{idx}/{total}] Traduciendo títulos para {display} ({code})...")
 
         crudos = [info.get("titulo_crudo", info.get("titulo", "")) for info in secciones.values()]
+        contexto = " ".join(s.get("contenido", "") for s in secciones.values())
+        traducidos = None
         if code == "es":
             traducidos = crudos
+        elif motor is not None and folder in usar_google:
+            # Google con un solo intento: si bloquea, los títulos los traduce el motor local
+            try:
+                translator = GoogleTranslator(source="auto", target=code)
+                traducidos = [translate_with_retry(translator, t.replace("·", "|"), progress_cb, False) or t
+                              for t in crudos]
+            except Exception as e:
+                _log(progress_cb, f"  [Aviso] Google falló con los títulos ({str(e)[:80]}); se usan los de "
+                                  f"{motor.modelo}")
+        if traducidos is not None:
+            pass
         elif motor is not None:
             # Todos juntos, con el comienzo del guion como contexto: de las formas
             # probadas, la más estable (ver traductor_local.traducir_titulos)
-            contexto = " ".join(s.get("contenido", "") for s in secciones.values())
             traducidos = motor.traducir_titulos([t.replace("·", "|") for t in crudos], code, contexto)
         else:
             try:
